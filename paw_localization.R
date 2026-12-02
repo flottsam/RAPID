@@ -1,0 +1,92 @@
+# ========================================================================================
+# florida daily plant-available water localization (0-10 cm)
+# ========================================================================================
+
+# set project working directory ------------------------------------------------
+setwd("D:/Projects/RAPID")
+
+# load packages ----------------------------------------------------------------
+if (!require("pacman")) install.packages("pacman"); library(pacman)
+pacman::p_load(here, tidyverse, terra)
+
+terraOptions(memfrac = 0.5, progress = 1)
+
+# create output directory
+dir.create(here("data/paw/fl"), recursive = TRUE, showWarnings = FALSE)
+
+
+# read static hydraulic properties --------------------------------------------
+awc_rosetta <- rast(here("data/rosetta/fl/awc_rosetta_0_10.tif"))
+rsm_ref_noah_3km <- rast(here("data/noah/fl/rsm_ref_noah_3km.tif"))
+
+
+# inventory available sport-lis observations -----------------------------------
+sport_fl <- tibble(
+  path = list.files(here("data/sport_lis/fl"),
+                    pattern = "^\\d{8}_rsm_0-10cm_fl\\.tif$", full.names = TRUE)
+) %>%
+  mutate(date = as.Date(str_sub(basename(path), 1, 8), format = "%Y%m%d"),
+         output_fraction = here("data/paw/fl", paste0(format(date, "%Y%m%d"),
+                                                      "_paw_fraction_noah_0_10.tif")),
+         output_paw = here("data/paw/fl", paste0(format(date, "%Y%m%d"),
+                                                 "_paw_local_0_10.tif"))) %>%
+  arrange(date)
+
+# identify unprocessed observations
+paw_new <- sport_fl %>%
+  filter(!file.exists(output_fraction) | !file.exists(output_paw))
+
+paw_new
+
+
+# calculate and export localized plant-available water -------------------------
+process_paw <- function(path, output_fraction, output_paw) {
+  
+  # read daily relative soil moisture
+  rsm <- rast(path)
+  stopifnot(compareGeom(rsm, rsm_ref_noah_3km, stopOnError = FALSE))
+  
+  # calculate noah-derived paw fraction
+  paw_fraction_noah <- clamp(rsm / rsm_ref_noah_3km, 0, 1)
+  names(paw_fraction_noah) <- "paw_fraction_noah"
+  
+  # transfer paw fraction to solus grid
+  paw_fraction_local <- project(paw_fraction_noah, awc_rosetta, method = "near")
+  
+  # calculate localized plant-available water
+  paw_local <- paw_fraction_local * awc_rosetta
+  names(paw_local) <- "paw_local"
+  
+  # export daily noah paw fraction
+  writeRaster(paw_fraction_noah, output_fraction, overwrite = TRUE,
+              datatype = "FLT4S", gdal = "COMPRESS=LZW")
+  
+  # export daily localized paw
+  writeRaster(paw_local, output_paw, overwrite = TRUE,
+              datatype = "FLT4S", gdal = "COMPRESS=LZW")
+  
+  message("processed: ", basename(path))
+}
+
+# process new observations
+pwalk(paw_new %>% select(path, output_fraction, output_paw), process_paw)
+
+
+# inventory processed paw observations ----------------------------------------
+paw_inventory <- sport_fl %>%
+  mutate(available = file.exists(output_fraction) & file.exists(output_paw)) %>%
+  select(date, output_fraction, output_paw, available)
+
+# export paw inventory
+write_csv(paw_inventory, here("data/paw/inventory_fl.csv"))
+
+# summarize processing status
+paw_inventory %>%
+  summarise(start_date = min(date),
+            end_date = max(date),
+            n_days = n(),
+            n_processed = sum(available),
+            n_unprocessed = sum(!available))
+
+# inspect unprocessed observations
+paw_inventory %>% filter(!available)
