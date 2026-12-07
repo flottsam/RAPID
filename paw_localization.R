@@ -18,6 +18,7 @@ dir.create(here("data/paw/fl"), recursive = TRUE, showWarnings = FALSE)
 # read static hydraulic properties --------------------------------------------
 awc_rosetta <- rast(here("data/rosetta/fl/awc_rosetta_0_10.tif"))
 rsm_ref_noah_3km <- rast(here("data/noah/fl/rsm_ref_noah_3km.tif"))
+rsm_ref_noah_hist_3km <- rast(here("data/noah/fl/rsm_ref_noah_hist_3km.tif"))
 
 
 # inventory available sport-lis observations -----------------------------------
@@ -40,14 +41,22 @@ paw_new
 
 
 # calculate and export localized plant-available water -------------------------
-process_paw <- function(path, output_fraction, output_paw) {
+process_paw <- function(path, date, output_fraction, output_paw) {
   
   # read daily relative soil moisture
   rsm <- rast(path)
-  stopifnot(compareGeom(rsm, rsm_ref_noah_3km, stopOnError = FALSE))
+  
+  # select historical or operational noah reference rsm
+  rsm_ref <- if (date <= as.Date("2025-12-31")) {
+    rsm_ref_noah_hist_3km
+  } else {
+    rsm_ref_noah_3km
+  }
+  
+  stopifnot(compareGeom(rsm, rsm_ref, stopOnError = FALSE))
   
   # calculate noah-derived paw fraction
-  paw_fraction_noah <- clamp(rsm / rsm_ref_noah_3km, 0, 1)
+  paw_fraction_noah <- clamp(rsm / rsm_ref, 0, 1)
   names(paw_fraction_noah) <- "paw_fraction_noah"
   
   # transfer paw fraction to solus grid
@@ -69,7 +78,7 @@ process_paw <- function(path, output_fraction, output_paw) {
 }
 
 # process new observations
-pwalk(paw_new %>% select(path, output_fraction, output_paw), process_paw)
+pwalk(paw_new %>% select(path, date, output_fraction, output_paw), process_paw)
 
 
 # inventory processed paw observations ----------------------------------------
