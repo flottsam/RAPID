@@ -1,5 +1,5 @@
 # ========================================================================================
-# florida daily plant-available water localization (0-10 cm)
+# study area daily plant-available water localization (0-10 cm)
 # ========================================================================================
 
 # set project working directory ------------------------------------------------
@@ -12,32 +12,40 @@ pacman::p_load(here, tidyverse, terra)
 terraOptions(memfrac = 0.5, progress = 1)
 
 # create output directory
-dir.create(here("data/paw/fl"), recursive = TRUE, showWarnings = FALSE)
+dir.create(here("data/paw/study_area"), recursive = TRUE, showWarnings = FALSE)
 
 
 # read static hydraulic properties --------------------------------------------
-awc_rosetta <- rast(here("data/rosetta/fl/awc_rosetta_0_10.tif"))
-rsm_ref_noah_3km <- rast(here("data/noah/fl/rsm_ref_noah_3km.tif"))
-rsm_ref_noah_hist_3km <- rast(here("data/noah/fl/rsm_ref_noah_hist_3km.tif"))
+awc_rosetta <- rast(here("data/rosetta/study_area/awc_rosetta_0_10.tif"))
+rsm_ref_noah_3km <- rast(here("data/noah/study_area/rsm_ref_noah_3km.tif"))
+rsm_ref_noah_hist_3km <- rast(here("data/noah/study_area/rsm_ref_noah_hist_3km.tif"))
+
+# verify matching noah raster geometry
+stopifnot(compareGeom(rsm_ref_noah_3km, rsm_ref_noah_hist_3km,
+                      stopOnError = FALSE))
 
 
 # inventory available sport-lis observations -----------------------------------
-sport_fl <- tibble(
-  path = list.files(here("data/sport_lis/fl"),
-                    pattern = "^\\d{8}_rsm_0-10cm_fl\\.tif$", full.names = TRUE)
+sport_study <- tibble(
+  path = list.files(here("data/sport_lis/study_area"),
+                    pattern = "^\\d{8}_rsm_0-10cm_study_area\\.tif$", full.names = TRUE)
 ) %>%
   mutate(date = as.Date(str_sub(basename(path), 1, 8), format = "%Y%m%d"),
-         output_fraction = here("data/paw/fl", paste0(format(date, "%Y%m%d"),
-                                                      "_paw_fraction_noah_0_10.tif")),
-         output_paw = here("data/paw/fl", paste0(format(date, "%Y%m%d"),
-                                                 "_paw_local_0_10.tif"))) %>%
+         output_fraction = here("data/paw/study_area", paste0(format(date, "%Y%m%d"),
+                                                              "_paw_fraction_noah_0_10.tif")),
+         output_paw = here("data/paw/study_area", paste0(format(date, "%Y%m%d"),
+                                                         "_paw_local_0_10.tif"))) %>%
   arrange(date)
 
+# verify observation inventory
+stopifnot(nrow(sport_study) > 0, !anyDuplicated(sport_study$date))
+
 # identify unprocessed observations
-paw_new <- sport_fl %>%
+paw_new <- sport_study %>%
   filter(!file.exists(output_fraction) | !file.exists(output_paw))
 
 paw_new
+nrow(paw_new)
 
 
 # calculate and export localized plant-available water -------------------------
@@ -82,12 +90,12 @@ pwalk(paw_new %>% select(path, date, output_fraction, output_paw), process_paw)
 
 
 # inventory processed paw observations ----------------------------------------
-paw_inventory <- sport_fl %>%
+paw_inventory <- sport_study %>%
   mutate(available = file.exists(output_fraction) & file.exists(output_paw)) %>%
   select(date, output_fraction, output_paw, available)
 
 # export paw inventory
-write_csv(paw_inventory, here("data/paw/inventory_fl.csv"))
+write_csv(paw_inventory, here("data/paw/inventory_study_area.csv"))
 
 # summarize processing status
 paw_inventory %>%
