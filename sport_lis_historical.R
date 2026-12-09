@@ -15,6 +15,10 @@ terraOptions(memfrac = 0.5, progress = 1)
 start_date <- as.Date("2025-05-01")
 end_date <- as.Date("2025-12-31")
 
+# create output directory
+dir.create(here("data/sport_lis/study_area"), recursive = TRUE, showWarnings = FALSE)
+
+
 # inventory historical grib files ----------------------------------------------
 sport_hist <- tibble(
   path = list.files(here("data/sport_lis/historical"), recursive = TRUE,
@@ -22,7 +26,8 @@ sport_hist <- tibble(
 ) %>%
   mutate(file = basename(path),
          date = as.Date(str_extract(file, "\\d{8}"), format = "%Y%m%d"),
-         output = here("data/sport_lis/fl", paste0(format(date, "%Y%m%d"), "_rsm_0-10cm_fl.tif"))) %>%
+         output = here("data/sport_lis/study_area",
+                       paste0(format(date, "%Y%m%d"), "_rsm_0-10cm_study_area.tif"))) %>%
   filter(between(date, start_date, end_date)) %>%
   arrange(date)
 
@@ -31,7 +36,6 @@ stopifnot(nrow(sport_hist) > 0, !anyDuplicated(sport_hist$date))
 
 # inspect downloaded files
 sport_hist
-
 
 
 # check historical archive completeness ----------------------------------------
@@ -51,12 +55,11 @@ sport_hist_inventory %>%
 sport_hist_inventory %>% filter(!available)
 
 
+# read study area boundary and reference grid ----------------------------------
+study_area <- st_read(here("data/sport_lis/boundaries/study_area.gpkg"), quiet = TRUE)
+rsm_template <- rast(here("data/noah/study_area/rsm_ref_noah_hist_3km.tif"))
 
-# read florida boundary and reference grid -------------------------------------
-fl <- st_read(here("data/sport_lis/boundaries/fl.gpkg"), quiet = TRUE)
-rsm_template <- rast(here("data/noah/fl/rsm_ref_noah_hist_3km.tif"))
-
-# identify unprocessed historical observations ----------------------------------
+# identify unprocessed historical observations
 sport_hist_new <- sport_hist %>%
   filter(!file.exists(output))
 
@@ -74,47 +77,71 @@ process_sport_hist <- function(path, output) {
   stopifnot(length(rsm_band) == 1)
   
   # crop and mask historical rsm
-  boundary <- vect(st_transform(fl, crs(r)))
-  r_fl <- r[[rsm_band]] %>% crop(boundary) %>% mask(boundary)
+  boundary <- vect(st_transform(study_area, crs(r)))
+  r_study <- r[[rsm_band]] %>% crop(boundary) %>% mask(boundary)
   
   # convert percentage to fractional scale
-  r_fl <- ifel(r_fl == 9999, NA, r_fl) / 100
+  r_study <- ifel(r_study == 9999, NA, r_study) / 100
   
   # validate rsm values and constrain minor numerical deviations
-  stats <- global(r_fl, c("min", "max"), na.rm = TRUE)
+  stats <- global(r_study, c("min", "max"), na.rm = TRUE)
   stopifnot(is.finite(stats$min), is.finite(stats$max),
             stats$min >= -1e-4, stats$max <= 1 + 1e-4)
-  r_fl <- clamp(r_fl, 0, 1)
+  r_study <- clamp(r_study, 0, 1)
   
   # align with operational sport-lis grid
-  r_fl <- project(r_fl, rsm_template, method = "near")
-  names(r_fl) <- "rsm_0_10"
+  r_study <- project(r_study, rsm_template, method = "near")
+  names(r_study) <- "rsm_0_10"
   
   # export historical rsm
-  writeRaster(r_fl, output, overwrite = TRUE,
+  writeRaster(r_study, output, overwrite = TRUE,
               datatype = "FLT4S", gdal = "COMPRESS=LZW")
   
   message("processed: ", basename(output))
 }
 
 
+# ========================================================================================
+# test historical rsm processing
+# ========================================================================================
+
+# process single historical observation ----------------------------------------
+sport_hist_new %>%
+  filter(date == as.Date("2025-12-13")) %>%
+  select(path, output) %>%
+  pwalk(process_sport_hist)
+
+# inspect processed historical rsm
+rsm_hist <- rast(here("data/sport_lis/study_area/20251213_rsm_0-10cm_study_area.tif"))
+
+rsm_hist
+global(rsm_hist, c("min", "mean", "max"), na.rm = TRUE)
+plot(rsm_hist, range = c(0, 1))
+
+# verify alignment with noah reference grid
+stopifnot(compareGeom(rsm_hist, rsm_template, stopOnError = FALSE))
 
 
-# test historical rsm processing -----------------------------------------------
-# sport_hist %>%
-#   filter(date == as.Date("2025-12-13")) %>%
-#   select(path, output) %>%
-#   pwalk(process_sport_hist)
-# 
-# # inspect processed historical rsm
-# rsm_hist <- rast(here("data/sport_lis/fl/20251213_rsm_0-10cm_fl.tif"))
-# 
-# rsm_hist
-# global(rsm_hist, c("min", "mean", "max"), na.rm = TRUE)
-# plot(rsm_hist, range = c(0, 1))
+# compare expanded rsm with original florida raster ----------------------------
+rsm_fl <- rast(here("data/sport_lis/fl/20251213_rsm_0-10cm_fl.tif"))
+rsm_study_fl <- crop(rsm_hist, rsm_fl)
+
+stopifnot(compareGeom(rsm_fl, rsm_study_fl, stopOnError = FALSE))
+
+rsm_diff <- rsm_study_fl - rsm_fl
+
+# summarize differences within original florida coverage
+tibble(
+  bias = global(rsm_diff, "mean", na.rm = TRUE)[1, 1],
+  mae = global(abs(rsm_diff), "mean", na.rm = TRUE)[1, 1],
+  max_abs_diff = global(abs(rsm_diff), "max", na.rm = TRUE)[1, 1],
+  n_missing = global(!is.na(rsm_fl) & is.na(rsm_study_fl), "sum")[1, 1]
+)
 
 
-
+# ========================================================================================
+# process historical archive
+# ========================================================================================
 
 # identify remaining unprocessed observations ----------------------------------
 sport_hist_new <- sport_hist %>%
@@ -129,7 +156,8 @@ sport_hist_inventory <- sport_hist_inventory %>%
   mutate(processed = available & file.exists(output))
 
 # export historical inventory
-write_csv(sport_hist_inventory, here("data/sport_lis/inventory_historical_fl.csv"))
+write_csv(sport_hist_inventory,
+          here("data/sport_lis/inventory_historical_study_area.csv"))
 
 # summarize historical processing
 sport_hist_inventory %>%
@@ -142,23 +170,6 @@ sport_hist_inventory %>%
 
 # inspect unprocessed dates
 sport_hist_inventory %>% filter(!processed)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
