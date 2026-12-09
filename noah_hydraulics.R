@@ -1,5 +1,5 @@
 # ========================================================================================
-# florida noah soil hydraulic properties (0-10 cm)
+# study area noah soil hydraulic properties (0-10 cm)
 # ========================================================================================
 
 # load packages ----------------------------------------------------------------
@@ -9,18 +9,22 @@ pacman::p_load(here, tidyverse, terra, sf)
 terraOptions(memfrac = 0.5, progress = 1)
 
 # create output directory
-dir.create(here("data/noah/fl"), recursive = TRUE, showWarnings = FALSE)
+dir.create(here("data/noah/study_area"), recursive = TRUE, showWarnings = FALSE)
 
 
-# read noah soil classification ----------------------------------------------
+# ========================================================================================
+# noah soil classification and hydraulic parameters
+# ========================================================================================
+
+# read noah soil classification -----------------------------------------------
 soil_top <- rast(here("data/statsgo/STATSGO/topsoil30snew/topsoil30snew"))
 
-# read florida boundary
-fl <- st_read(here("data/sport_lis/boundaries/fl.gpkg"), quiet = TRUE) %>%
-  st_transform(crs(soil_top))
+# read study area boundary
+study_area <- st_read(here("data/sport_lis/boundaries/study_area.gpkg"), quiet = TRUE)
 
 # crop and mask noah soil classification
-noah_class <- soil_top %>% crop(vect(fl)) %>% mask(vect(fl))
+boundary <- vect(st_transform(study_area, crs(soil_top)))
+noah_class <- soil_top %>% crop(boundary) %>% mask(boundary)
 
 # remove missing and water classes
 noah_class <- ifel(noah_class %in% c(0, 14), NA, noah_class)
@@ -56,36 +60,36 @@ noah_soil <- noah_soil %>%
 print(noah_soil, n = Inf)
 
 # export hydraulic parameter table
-write_csv(noah_soil, here("data/noah/fl/noah_soil_parameters.csv"))
+write_csv(noah_soil, here("data/noah/study_area/noah_soil_parameters.csv"))
 
 
 # map noah hydraulic properties -----------------------------------------------
-noah_fl_rast <- c(
+noah_study_rast <- c(
   subst(noah_class, noah_soil$class, noah_soil$wltsmc, others = NA),
   subst(noah_class, noah_soil$class, noah_soil$refsmc, others = NA),
   subst(noah_class, noah_soil$class, noah_soil$maxsmc, others = NA),
   subst(noah_class, noah_soil$class, noah_soil$awc, others = NA),
   subst(noah_class, noah_soil$class, noah_soil$rsm_ref, others = NA)
 )
-names(noah_fl_rast) <- c("wltsmc_noah", "refsmc_noah", "maxsmc_noah",
-                         "awc_noah", "rsm_ref_noah")
+names(noah_study_rast) <- c("wltsmc_noah", "refsmc_noah", "maxsmc_noah",
+                            "awc_noah", "rsm_ref_noah")
 
 # inspect hydraulic properties
-round(global(noah_fl_rast, c("min", "mean", "max"), na.rm = TRUE), 3)
-plot(noah_fl_rast)
+round(global(noah_study_rast, c("min", "mean", "max"), na.rm = TRUE), 3)
+plot(noah_study_rast)
 
 
 # export individual rasters ----------------------------------------------------
-writeRaster(noah_class, here("data/noah/fl/noah_class.tif"),
+writeRaster(noah_class, here("data/noah/study_area/noah_class.tif"),
             overwrite = TRUE, datatype = "INT1U", gdal = "COMPRESS=LZW")
 
-walk(names(noah_fl_rast), \(v) {
-  writeRaster(noah_fl_rast[[v]], here("data/noah/fl", paste0(v, "_0_10.tif")),
+walk(names(noah_study_rast), \(v) {
+  writeRaster(noah_study_rast[[v]], here("data/noah/study_area", paste0(v, "_0_10.tif")),
               overwrite = TRUE, datatype = "FLT4S", gdal = "COMPRESS=LZW")
 })
 
 
-# summarize hydraulic properties by soil class --------------------------------
+# summarize hydraulic properties by soil class ---------------------------------
 noah_by_class <- freq(noah_class) %>%
   as_tibble() %>%
   select(class = value, n = count) %>%
@@ -97,33 +101,45 @@ noah_by_class <- freq(noah_class) %>%
 print(noah_by_class, n = Inf, width = Inf)
 
 
-# validate hydraulic properties -----------------------------------------------
-# identify physically inconsistent hydraulic estimates
-global(noah_fl_rast[["wltsmc_noah"]] > noah_fl_rast[["refsmc_noah"]],
+# validate hydraulic properties ------------------------------------------------
+global(noah_study_rast[["wltsmc_noah"]] > noah_study_rast[["refsmc_noah"]],
        "sum", na.rm = TRUE)
 
-global(noah_fl_rast[["refsmc_noah"]] > noah_fl_rast[["maxsmc_noah"]],
+global(noah_study_rast[["refsmc_noah"]] > noah_study_rast[["maxsmc_noah"]],
        "sum", na.rm = TRUE)
 
-global(noah_fl_rast[["awc_noah"]] <= 0,
+global(noah_study_rast[["awc_noah"]] <= 0,
        "sum", na.rm = TRUE)
 
-global(noah_fl_rast[["rsm_ref_noah"]] <= 0 |
-         noah_fl_rast[["rsm_ref_noah"]] > 1,
+global(noah_study_rast[["rsm_ref_noah"]] <= 0 |
+         noah_study_rast[["rsm_ref_noah"]] > 1,
        "sum", na.rm = TRUE)
 
-global(is.na(noah_fl_rast[["rsm_ref_noah"]]) & !is.na(noah_class),
+global(is.na(noah_study_rast[["rsm_ref_noah"]]) & !is.na(noah_class),
        "sum", na.rm = TRUE)
 
 
+# ========================================================================================
+# reconstructed operational sport-lis model-grid hydraulic properties
+# ========================================================================================
 
-# align noah soil properties with sport-lis grid --------------------------------
-# read sport-lis reference grid
-rsm_template <- rast(list.files(here("data/sport_lis/fl"),
-                                pattern = "\\.tif$", full.names = TRUE)[1])
+# identify raw operational sport-lis reference raster ---------------------------
+sport_raw <- list.files(here("data/sport_lis/raw"), full.names = TRUE,
+                        pattern = "^\\d{8}_0000_sport_lis_rsm0-10cm_conus3km_float_wgs84\\.tif$")
+
+stopifnot(length(sport_raw) > 0)
+
+# establish study area sport-lis reference grid
+rsm_template <- rast(sport_raw[1])
+boundary <- vect(st_transform(study_area, crs(rsm_template)))
+rsm_template <- crop(rsm_template, boundary)
+
+# inspect reference grid
+rsm_template
 
 # assign dominant noah soil class to sport-lis grid
 noah_class_3km <- project(noah_class, rsm_template, method = "mode")
+names(noah_class_3km) <- "noah_class"
 
 # assign reference rsm to sport-lis grid
 rsm_ref_noah_3km <- subst(noah_class_3km, noah_soil$class,
@@ -131,10 +147,10 @@ rsm_ref_noah_3km <- subst(noah_class_3km, noah_soil$class,
 names(rsm_ref_noah_3km) <- "rsm_ref_noah"
 
 # export aligned static noah rasters
-writeRaster(noah_class_3km, here("data/noah/fl/noah_class_3km.tif"),
+writeRaster(noah_class_3km, here("data/noah/study_area/noah_class_3km.tif"),
             overwrite = TRUE, datatype = "INT1U", gdal = "COMPRESS=LZW")
 
-writeRaster(rsm_ref_noah_3km, here("data/noah/fl/rsm_ref_noah_3km.tif"),
+writeRaster(rsm_ref_noah_3km, here("data/noah/study_area/rsm_ref_noah_3km.tif"),
             overwrite = TRUE, datatype = "FLT4S", gdal = "COMPRESS=LZW")
 
 # inspect aligned reference rsm
@@ -143,29 +159,35 @@ plot(rsm_ref_noah_3km)
 
 
 # ========================================================================================
-# actual sport-lis model-grid hydraulic properties
+# actual historical sport-lis model-grid hydraulic properties
 # ========================================================================================
 
 # read historical sport-lis grib file -------------------------------------------
-r <- rast(here("data/sport_lis/test/sportlis_HIST_202512130000_d01.grb"))
+hist_file <- list.files(here("data/sport_lis/historical"), recursive = TRUE,
+                        pattern = "^sportlis_HIST_202512130000_d01\\.grb$",
+                        full.names = TRUE)
 
-# read florida boundary
-fl <- st_read(here("data/sport_lis/boundaries/fl.gpkg"), quiet = TRUE) %>%
-  st_transform(crs(r))
+stopifnot(length(hist_file) == 1)
 
-# read noah hydraulic parameter table
-noah_soil <- read_csv(here("data/noah/fl/noah_soil_parameters.csv"),
-                      show_col_types = FALSE)
+r <- rast(hist_file)
 
-# extract actual sport-lis soil classification ---------------------------------
-noah_class_hist <- r[[29]] %>% crop(vect(fl)) %>% mask(vect(fl))
+# transform study area boundary to historical grid
+boundary <- vect(st_transform(study_area, crs(r)))
+
+# extract actual sport-lis soil classification
+noah_class_hist <- r[[29]] %>% crop(boundary) %>% mask(boundary)
+
+# remove missing and water classes
+noah_class_hist <- ifel(noah_class_hist %in% c(0, 14), NA, noah_class_hist)
 
 # align with operational sport-lis grid
-rsm_template <- rast(list.files(here("data/sport_lis/fl"),
-                                pattern = "\\.tif$", full.names = TRUE)[1])
-
 noah_class_hist <- project(noah_class_hist, rsm_template, method = "near")
 names(noah_class_hist) <- "noah_class"
+
+# inspect actual soil classification
+freq(noah_class_hist)
+plot(noah_class_hist)
+
 
 # map actual noah hydraulic properties -----------------------------------------
 noah_hist_rast <- c(
@@ -182,26 +204,97 @@ names(noah_hist_rast) <- c("wltsmc_noah", "refsmc_noah", "maxsmc_noah",
 round(global(noah_hist_rast, c("min", "mean", "max"), na.rm = TRUE), 3)
 plot(noah_hist_rast)
 
-# export actual sport-lis soil classification ----------------------------------
-writeRaster(noah_class_hist, here("data/noah/fl/noah_class_hist_3km.tif"),
+
+# export actual sport-lis soil classification -----------------------------------
+writeRaster(noah_class_hist, here("data/noah/study_area/noah_class_hist_3km.tif"),
             overwrite = TRUE, datatype = "INT1U", gdal = "COMPRESS=LZW")
 
 # export individual hydraulic properties
 walk(names(noah_hist_rast), \(v) {
-  writeRaster(noah_hist_rast[[v]], here("data/noah/fl", paste0(v, "_hist_3km.tif")),
+  writeRaster(noah_hist_rast[[v]], here("data/noah/study_area", paste0(v, "_hist_3km.tif")),
               overwrite = TRUE, datatype = "FLT4S", gdal = "COMPRESS=LZW")
 })
 
 
+# validate historical hydraulic properties --------------------------------------
+global(noah_hist_rast[["wltsmc_noah"]] > noah_hist_rast[["refsmc_noah"]],
+       "sum", na.rm = TRUE)
 
-# compare reconstructed and actual model-grid reference rsm --------------------
-rsm_ref_noah_3km <- rast(here("data/noah/fl/rsm_ref_noah_3km.tif"))
+global(noah_hist_rast[["refsmc_noah"]] > noah_hist_rast[["maxsmc_noah"]],
+       "sum", na.rm = TRUE)
+
+global(noah_hist_rast[["awc_noah"]] <= 0,
+       "sum", na.rm = TRUE)
+
+global(noah_hist_rast[["rsm_ref_noah"]] <= 0 |
+         noah_hist_rast[["rsm_ref_noah"]] > 1,
+       "sum", na.rm = TRUE)
+
+global(is.na(noah_hist_rast[["rsm_ref_noah"]]) & !is.na(noah_class_hist),
+       "sum", na.rm = TRUE)
+
+
+# ========================================================================================
+# compare reconstructed and actual noah model-grid properties
+# ========================================================================================
+
+# verify matching raster geometry ----------------------------------------------
+stopifnot(compareGeom(noah_class_3km, noah_class_hist, stopOnError = FALSE))
+
+# calculate soil classification agreement
+noah_class_comparison <- as.data.frame(c(noah_class_3km, noah_class_hist),
+                                       na.rm = TRUE)
+names(noah_class_comparison) <- c("reconstructed", "actual")
+
+noah_class_comparison %>%
+  summarise(n = n(),
+            n_agreement = sum(reconstructed == actual),
+            pct_agreement = 100 * mean(reconstructed == actual))
+
+
+# compare reconstructed and actual model-grid reference rsm ---------------------
 rsm_ref_noah_hist_3km <- noah_hist_rast[["rsm_ref_noah"]]
 
-# summarize differences
+# summarize reference rsm differences
 global(rsm_ref_noah_hist_3km - rsm_ref_noah_3km,
        c("min", "mean", "max"), na.rm = TRUE)
 
 # map differences
 plot(rsm_ref_noah_hist_3km - rsm_ref_noah_3km,
      main = "Actual - reconstructed Noah reference RSM")
+
+
+# ========================================================================================
+# validate historical rsm reconstruction across expanded study area
+# ========================================================================================
+
+# identify historical soil moisture bands ---------------------------------------
+rsm_band <- which(str_detect(names(r), "^0-10\\[cm\\].*Moisture availability"))
+stopifnot(length(rsm_band) == 1)
+
+# extract historical rsm and volumetric soil moisture
+rsm_hist <- r[[rsm_band]] %>% crop(boundary) %>% mask(boundary) / 100
+vsm_hist <- r[[10]] %>% crop(boundary) %>% mask(boundary)
+
+# align with operational sport-lis grid
+rsm_hist <- project(rsm_hist, rsm_template, method = "near")
+vsm_hist <- project(vsm_hist, rsm_template, method = "near")
+
+names(rsm_hist) <- "rsm_hist"
+names(vsm_hist) <- "vsm_hist"
+
+# reconstruct rsm using historical noah hydraulic parameters
+rsm_est <- clamp((vsm_hist - noah_hist_rast[["wltsmc_noah"]]) /
+                   (noah_hist_rast[["maxsmc_noah"]] -
+                      noah_hist_rast[["wltsmc_noah"]]), 0, 1)
+names(rsm_est) <- "rsm_est"
+
+# evaluate reconstructed rsm
+as.data.frame(c(rsm_hist, rsm_est), na.rm = TRUE) %>%
+  summarise(n = n(),
+            bias = mean(rsm_est - rsm_hist),
+            mae = mean(abs(rsm_est - rsm_hist)),
+            rmse = sqrt(mean((rsm_est - rsm_hist)^2)),
+            r = cor(rsm_hist, rsm_est),
+            r2 = r^2)
+
